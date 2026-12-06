@@ -508,7 +508,7 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				{type &&
 					(fields ? (
 						<OAuthEnvProvider value={NO_OAUTH}>
-							<NodeConfigForm key={type.type} ref={formRef} schema={schema} config={config} onChange={handleFormChange} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={busy !== null} notes={notes} />
+							<NodeConfigForm key={type.type} ref={formRef} schema={schema} config={config} onChange={handleFormChange} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={busy !== null} notes={notes} heldSecrets={current?.secretsSet} />
 							{/* A storage type's reach, under its bucket list (its last field): off, the named buckets; on, every one in the account */}
 							{scopeChoice && scopeWords && (
 								<PropertyField id={EVERY_SCOPE_ID} title={everyScopeLabel(scopeWords)} description={everyScopeHelp(scopeWords)}>
