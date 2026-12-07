@@ -36,7 +36,7 @@ This value is used only in webhook mode. Provide the complete public URL, includ
 
 ## Authentication
 
-Set **Bot Token** to the token for the bot that should receive updates. The node uses it in its Bot API requests and displays only its final six characters in the monitor information. A missing token aborts startup after publishing a missing-token status.
+Set **Bot Token** to the token for the bot that should receive updates. The node uses it in its Bot API requests and displays only its final six characters in the monitor information. A missing token aborts startup after publishing a missing-token status. At startup the node checks the token with Telegram's `getMe`: a token Telegram rejects (wrong or revoked) aborts startup with `Telegram Bot: bot token rejected (<reason>)`; if Telegram cannot be reached, the node logs a warning and keeps retrying.
 
 ## Notes
 

@@ -307,6 +307,7 @@ def test_startup_raises_when_webhook_setup_fails(monkeypatch):
     ep._bot_token = 'test-token'
     ep._mode = 'webhook'
     ep._webhook_url = 'https://example.com/telegram/webhook'
+    ep._check_token = MagicMock(side_effect=lambda aiohttp: _make_awaitable(None))
     ep._setup_webhook = MagicMock(return_value=_make_awaitable(False))
 
     with pytest.raises(RuntimeError, match='webhook'):
@@ -354,3 +355,78 @@ def test_run_does_not_start_waiting_when_guard_fails():
             ep._run()
 
     event_ctor.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Start checks the bot token (getMe)
+# ---------------------------------------------------------------------------
+
+
+class _ClientError(Exception):
+    """Stand-in for ``aiohttp.ClientError``."""
+
+
+class _Session:
+    """aiohttp session stand-in: getMe answers ``reply``, or raises it when it is an exception."""
+
+    def __init__(self, reply):
+        self.reply = reply
+        self.urls = []
+
+    def get(self, url, **kwargs):
+        self.urls.append(url)
+        session = self
+
+        class _Response:
+            async def __aenter__(self):
+                if isinstance(session.reply, Exception):
+                    raise session.reply
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def json(self):
+                return session.reply
+
+        return _Response()
+
+
+def _start_polling(monkeypatch, reply):
+    """Run ``_startup`` in polling mode against a getMe that answers ``reply``; returns the endpoint and session."""
+    session = _Session(reply)
+    aiohttp = MagicMock(name='aiohttp-stub', ClientError=_ClientError)
+    aiohttp.ClientSession.return_value = session
+    monkeypatch.setitem(sys.modules, 'aiohttp', aiohttp)
+    ep = _make_endpoint(mode='polling')
+    ep._bot_token = 'test-token-abcdef'
+    ep._mode = 'polling'
+    ep._webhook_url = ''
+    ep._clear_webhook = MagicMock(side_effect=lambda: _make_awaitable(None))
+    ep._poll_loop = MagicMock(side_effect=lambda: _make_awaitable(None))
+    return ep, session
+
+
+def test_startup_fails_when_telegram_rejects_the_token(monkeypatch):
+    ep, session = _start_polling(monkeypatch, {'ok': False, 'error_code': 401, 'description': 'Unauthorized'})
+    with patch('telegram.IEndpoint.monitorStatus') as status:
+        with pytest.raises(RuntimeError, match=r'rejected the bot token \(Unauthorized\)'):
+            asyncio.run(ep._startup())
+    assert session.urls == ['https://api.telegram.org/bottest-token-abcdef/getMe']
+    assert status.call_args.args[0] == 'Telegram Bot: bot token rejected (Unauthorized)'
+    ep._poll_loop.assert_not_called()
+
+
+def test_startup_reports_ready_when_telegram_accepts_the_token(monkeypatch):
+    ep, _ = _start_polling(monkeypatch, {'ok': True, 'result': {'id': 1, 'is_bot': True}})
+    with patch('telegram.IEndpoint.monitorStatus') as status:
+        asyncio.run(ep._startup())
+    assert status.call_args.args[0] == 'Telegram Bot ready - waiting for messages'
+
+
+def test_startup_warns_and_polls_when_telegram_is_unreachable(monkeypatch):
+    ep, _ = _start_polling(monkeypatch, _ClientError('connection refused'))
+    with patch('telegram.IEndpoint.warning') as warn, patch('telegram.IEndpoint.monitorStatus') as status:
+        asyncio.run(ep._startup())
+    assert 'connection refused' in warn.call_args.args[0]
+    assert status.call_args.args[0] == 'Telegram Bot ready - waiting for messages'

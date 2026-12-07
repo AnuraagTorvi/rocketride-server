@@ -37,6 +37,7 @@ from rocketlib import (
     monitorCompleted,
     monitorFailed,
     debug,
+    warning,
     getObject,
     AVI_ACTION,
 )
@@ -101,6 +102,7 @@ class IEndpoint(IEndpointBase):
         import aiohttp
 
         self._http_session = aiohttp.ClientSession()
+        await self._check_token(aiohttp)
 
         if self._mode == 'webhook':
             self._webhook_secret = secrets.token_hex(32)
@@ -180,6 +182,27 @@ class IEndpoint(IEndpointBase):
                 debug(f'Telegram: setWebhook failed: {data}')
                 return False
         return True
+
+    async def _check_token(self, aiohttp) -> None:
+        """Fail start when Telegram rejects the bot token.
+
+        getMe answers ``ok: false`` (401) for a wrong or revoked token. An
+        unreachable API only warns: the poll loop retries it, as before.
+
+        Raises:
+            RuntimeError: Telegram rejected the token.
+        """
+        url = f'https://api.telegram.org/bot{self._bot_token}/getMe'
+        try:
+            async with self._http_session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                data = await resp.json()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            warning(f'Telegram: could not check the bot token (getMe): {e}')
+            return
+        if not data.get('ok'):
+            reason = data.get('description') or f'error {data.get("error_code")}'
+            monitorStatus(f'Telegram Bot: bot token rejected ({reason})')
+            raise RuntimeError(f'Telegram Bot startup aborted: Telegram rejected the bot token ({reason})')
 
     async def _delete_webhook(self):
         """Tell Telegram to stop sending webhook calls.
