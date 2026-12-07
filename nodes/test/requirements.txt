@@ -43,3 +43,4 @@ pymilvus                    # store_milvus: test_store_milvus_live.py
 langchain-text-splitters    # summarization: test_summarization.py
 redis                       # tool_redis: real redis-py exceptions for unit tests
 luxor-ai                    # tool_tenki: test_tool_tenki_sdk.py; the engine constraints pin it
+llama-index-core            # agent_llamaindex: test_react_loop.py
