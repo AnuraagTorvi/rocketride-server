@@ -87,3 +87,83 @@ def test_a_server_writing_past_the_stderr_pipe_buffer_still_answers():
         assert outcome.get('value') == {'content': []}
     finally:
         client.stop()
+
+
+_FORKING_SERVER = """
+import json, subprocess, sys
+# A descendant that inherits the pipes and outlives the server, as an npx-launched server's child can
+subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'])
+for line in sys.stdin:
+    msg = json.loads(line)
+    if 'id' in msg:
+        print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'protocolVersion': '2024-11-05'}}), flush=True)
+"""
+
+_CHATTY_SERVER = """
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if 'id' not in msg:
+        continue
+    if msg['method'] == 'initialize':
+        print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'protocolVersion': '2024-11-05'}}), flush=True)
+        # Unread output between calls: a log line per line, far more than the client keeps
+        for i in range(20000):
+            print(f'log {i}', flush=True)
+        continue
+    print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'content': []}}), flush=True)
+"""
+
+_DYING_SERVER = """
+import sys
+sys.stdin.readline()
+sys.stderr.write('y' * 1_000_000 + 'fatal: bad token')
+sys.stderr.flush()
+sys.exit(3)
+"""
+
+
+def _readers():
+    return [t for t in threading.enumerate() if t.name.startswith('McpStdio')]
+
+
+def test_stop_returns_while_a_descendant_holds_the_pipes_and_the_readers_end_with_it():
+    client = McpStdioClient(command=sys.executable, args=['-c', _FORKING_SERVER], timeout_s=5.0, process=_PROCESS)
+    before = set(_readers())
+    client.start()
+    began = time.monotonic()
+    client.stop()
+    assert time.monotonic() - began < 2.0, 'stop() waited on the readers of a pipe a descendant holds'
+
+    # The readers end once the last holder of the pipes exits
+    deadline = time.monotonic() + 10.0
+    while set(_readers()) - before and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not set(_readers()) - before
+
+
+def test_unread_server_output_is_bounded_and_the_next_call_still_answers():
+    client = McpStdioClient(command=sys.executable, args=['-c', _CHATTY_SERVER], timeout_s=5.0, process=_PROCESS)
+    try:
+        client.start()
+        time.sleep(1.0)
+        assert client._stdout_lines.qsize() <= 1000
+
+        outcome, _ = _run_with_watchdog(client, lambda: client.call_tool(name='echo', arguments={}), limit_s=10.0)
+        assert outcome != 'hung'
+        assert outcome.get('value') == {'content': []}
+    finally:
+        client.stop()
+
+
+def test_a_server_that_exits_reports_the_end_of_its_stderr_bounded():
+    client = McpStdioClient(command=sys.executable, args=['-c', _DYING_SERVER], timeout_s=5.0, process=_PROCESS)
+    try:
+        outcome, _ = _run_with_watchdog(client, client.start, limit_s=10.0)
+        assert outcome != 'hung'
+        error = outcome.get('error')
+        assert isinstance(error, RuntimeError) and 'server exited' in str(error)
+        assert 'fatal: bad token' in str(error)
+        assert len(str(error)) < 10_000
+    finally:
+        client.stop()
