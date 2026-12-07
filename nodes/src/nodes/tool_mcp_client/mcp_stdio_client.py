@@ -36,7 +36,9 @@ Transport is line-delimited JSON-RPC over stdin/stdout of a child process.
 
 from __future__ import annotations
 
+import collections
 import json
+import queue
 import subprocess
 import threading
 import time
@@ -99,6 +101,10 @@ class McpStdioClient:
         # line-by-line by whichever thread is receiving, and a foreign id is
         # dropped — so two concurrent requests would starve each other.
         self._request_lock = threading.Lock()
+        # Fed by the pipe readers: stdout lines (None at EOF) and the last stderr lines
+        self._stdout_lines: 'queue.Queue[Optional[str]]' = queue.Queue()
+        self._stderr_tail: 'collections.deque[str]' = collections.deque(maxlen=50)
+        self._stderr_reader: Any = None
 
     def start(self) -> None:
         if self._proc is not None:
@@ -129,6 +135,12 @@ class McpStdioClient:
             bufsize=1,
             cwd=self._cwd,
             env=env,
+        )
+        # Both pipes are drained by threads: a full stderr pipe would freeze the server,
+        # and a blocking stdout read could not honor the call's timeout
+        self._process.thread(self._read_stdout, self._proc.stdout, name='McpStdioStdout', daemon=True)
+        self._stderr_reader = self._process.thread(
+            self._read_stderr, self._proc.stderr, name='McpStdioStderr', daemon=True
         )
 
         # MCP lifecycle: initialize then notifications/initialized
@@ -248,26 +260,39 @@ class McpStdioClient:
         proc.stdin.write(line + '\n')
         proc.stdin.flush()
 
+    def _read_stdout(self, stdout: Any) -> None:  # noqa: ANN401
+        try:
+            for line in stdout:
+                self._stdout_lines.put(line)
+        except Exception:
+            pass
+        finally:
+            self._stdout_lines.put(None)
+
+    def _read_stderr(self, stderr: Any) -> None:  # noqa: ANN401
+        try:
+            for line in stderr:
+                self._stderr_tail.append(line)
+        except Exception:
+            pass
+
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
-        proc = self._proc
-        if proc is None or proc.stdout is None:
+        if self._proc is None:
             raise RuntimeError('MCP stdio client not started')
 
-        deadline = time.time() + self._timeout_s
+        deadline = time.monotonic() + self._timeout_s
 
         while True:
-            if time.time() > deadline:
-                raise TimeoutError(f'MCP request {req_id} timed out waiting for response')
-
-            line = proc.stdout.readline()
-            if not line:
-                # Process ended or stdout closed. Include stderr tail if available.
-                err = ''
-                try:
-                    if proc.stderr:
-                        err = proc.stderr.read() or ''
-                except Exception:
-                    err = ''
+            try:
+                line = self._stdout_lines.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                raise TimeoutError(f'MCP request {req_id} timed out waiting for response') from None
+            if line is None:
+                # Process ended or stdout closed; the EOF stays queued for any later request
+                self._stdout_lines.put(None)
+                if self._stderr_reader is not None:
+                    self._stderr_reader.join(timeout=1.0)
+                err = ''.join(self._stderr_tail)
                 raise RuntimeError(f'MCP server exited while waiting for response (id={req_id}). stderr={err!r}')
 
             line = line.strip()
