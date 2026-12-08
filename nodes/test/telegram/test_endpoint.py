@@ -301,7 +301,10 @@ def test_startup_raises_when_webhook_setup_fails(monkeypatch):
     function reach the webhook-failure branch under test. Same pattern
     `test_contracts.py:579-580` uses for other engine dependencies.
     """
-    monkeypatch.setitem(sys.modules, 'aiohttp', MagicMock(name='aiohttp-stub'))
+    session = _Session(None)
+    aiohttp = MagicMock(name='aiohttp-stub')
+    aiohttp.ClientSession.return_value = session
+    monkeypatch.setitem(sys.modules, 'aiohttp', aiohttp)
 
     ep = _make_endpoint(mode='webhook', webhook_url='https://example.com/telegram/webhook')
     ep._bot_token = 'test-token'
@@ -312,6 +315,7 @@ def test_startup_raises_when_webhook_setup_fails(monkeypatch):
 
     with pytest.raises(RuntimeError, match='webhook'):
         asyncio.run(ep._startup())
+    assert session.closed
 
 
 # ---------------------------------------------------------------------------
@@ -372,6 +376,10 @@ class _Session:
     def __init__(self, reply):
         self.reply = reply
         self.urls = []
+        self.closed = False
+
+    async def close(self):
+        self.closed = True
 
     def get(self, url, **kwargs):
         self.urls.append(url)
@@ -415,6 +423,24 @@ def test_startup_fails_when_telegram_rejects_the_token(monkeypatch):
     assert session.urls == ['https://api.telegram.org/bottest-token-abcdef/getMe']
     assert status.call_args.args[0] == 'Telegram Bot: bot token rejected (Unauthorized)'
     ep._poll_loop.assert_not_called()
+
+
+def test_a_rejected_start_closes_its_http_session(monkeypatch):
+    ep, session = _start_polling(monkeypatch, {'ok': False, 'error_code': 401, 'description': 'Unauthorized'})
+    with patch('telegram.IEndpoint.monitorStatus'), pytest.raises(RuntimeError):
+        asyncio.run(ep._startup())
+    assert session.closed
+    assert ep._http_session is None
+
+
+def test_startup_warns_and_polls_when_telegram_is_rate_limited(monkeypatch):
+    # A 429 or 5xx from getMe says nothing about the token
+    busy = {'ok': False, 'error_code': 429, 'description': 'Too Many Requests: retry after 5'}
+    ep, _ = _start_polling(monkeypatch, busy)
+    with patch('telegram.IEndpoint.warning') as warn, patch('telegram.IEndpoint.monitorStatus') as status:
+        asyncio.run(ep._startup())
+    assert 'Too Many Requests' in warn.call_args.args[0]
+    assert status.call_args.args[0] == 'Telegram Bot ready - waiting for messages'
 
 
 def test_startup_reports_ready_when_telegram_accepts_the_token(monkeypatch):

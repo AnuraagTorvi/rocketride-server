@@ -102,16 +102,22 @@ class IEndpoint(IEndpointBase):
         import aiohttp
 
         self._http_session = aiohttp.ClientSession()
-        await self._check_token(aiohttp)
+        try:
+            await self._check_token(aiohttp)
 
-        if self._mode == 'webhook':
-            self._webhook_secret = secrets.token_hex(32)
-            if not await self._setup_webhook():
-                monitorStatus('Telegram Bot: webhook setup failed')
-                raise RuntimeError('Telegram Bot startup aborted: webhook registration failed')
-        else:
-            await self._clear_webhook()
-            self._poll_task = asyncio.create_task(self._poll_loop())
+            if self._mode == 'webhook':
+                self._webhook_secret = secrets.token_hex(32)
+                if not await self._setup_webhook():
+                    monitorStatus('Telegram Bot: webhook setup failed')
+                    raise RuntimeError('Telegram Bot startup aborted: webhook registration failed')
+            else:
+                await self._clear_webhook()
+                self._poll_task = asyncio.create_task(self._poll_loop())
+        except BaseException:
+            # A failed start never reaches _shutdown: close the session here
+            await self._http_session.close()
+            self._http_session = None
+            raise
 
         info = {
             'url-text': 'Telegram Bot',
@@ -186,8 +192,8 @@ class IEndpoint(IEndpointBase):
     async def _check_token(self, aiohttp) -> None:
         """Fail start when Telegram rejects the bot token.
 
-        getMe answers ``ok: false`` (401) for a wrong or revoked token. An
-        unreachable API only warns: the poll loop retries it, as before.
+        getMe answers ``ok: false`` with 401 for a wrong or revoked token, 404 for a
+        malformed one. An unreachable API, a 429 or a 5xx only warns: the poll loop retries it.
 
         Raises:
             RuntimeError: Telegram rejected the token.
@@ -201,6 +207,10 @@ class IEndpoint(IEndpointBase):
             return
         if not data.get('ok'):
             reason = data.get('description') or f'error {data.get("error_code")}'
+            # 401 is a wrong or revoked token, 404 a malformed one; a 429 or 5xx is not about the token
+            if data.get('error_code') not in (401, 404):
+                warning(f'Telegram: could not check the bot token (getMe): {reason}')
+                return
             monitorStatus(f'Telegram Bot: bot token rejected ({reason})')
             raise RuntimeError(f'Telegram Bot startup aborted: Telegram rejected the bot token ({reason})')
 
