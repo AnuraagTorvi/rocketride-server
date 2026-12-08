@@ -494,8 +494,10 @@ Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
         }};
 
         // Begin it
-        if (py::hasattr(slot.global, "beginGlobal"))
+        if (py::hasattr(slot.global, "beginGlobal")) {
+            LifecycleScope lifecycle;  // R577
             slot.global.attr("beginGlobal")();
+        }
         return {};
     };
 
@@ -519,8 +521,10 @@ Error IPythonGlobalBase::endSlot(GlobalSlot &slot) noexcept {
 
     if (slot.built) {
         const auto python = localfcn()->Error {
-            if (py::hasattr(slot.global, "endGlobal"))
+            if (py::hasattr(slot.global, "endGlobal")) {
+                LifecycleScope lifecycle;  // R577
                 slot.global.attr("endGlobal")();
+            }
             return {};
         };
 
