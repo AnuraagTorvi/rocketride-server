@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-08T10:14:12.587Z
-// Source commit: 743db6f26a189d8650913d324523b420a538eff1
+// Generated:     2026-12-08T17:30:43.770Z
+// Source commit: aba1efc990d98ff00dc8024cb2f7d93f82c3bf2c
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -13424,6 +13424,10 @@ export declare function typedPrefs<M>(store: PrefsStore): TypedPrefsStore<M>;
 export declare function scopedPrefs(store: PrefsStore, partition: string): PrefsStore;
 /** The retained topic carrying ONE partition's prefs. */
 export declare function prefsTopic(partition: string): string;
+/** The retained topic carrying ONE partition's setting OVERRIDES (the
+ *  `settings` section of its file — deltas the partition OWNS, never the
+ *  merged view). Published by the same hosts that publish prefsTopic. */
+export declare function settingsTopic(partition: string): string;
 /** The minimal bus surface a mirrored prefs store needs. */
 export interface IPrefsBus {
     /** Subscribe to a retained topic (replays the current snapshot). */
@@ -13492,12 +13496,26 @@ export declare const DEV_TOOL_PINS_KEY = "devToolPins";
 /** Marks an entry the host bundle carries (builtin tool or chrome container). */
 export declare const BUILTIN_PIN_PREFIX = "builtin.";
 /**
+ * The pin id for a chrome container id.
+ *
+ * @param containerId - `tool:<appId>` for a store tool, else a builtin id.
+ * @returns The pin id.
+ */
+export declare function pinIdOf(containerId: string): string;
+/**
  * The chrome container id for a pin id — the inverse of {@link pinIdOf}.
  *
  * @param pinId - A `builtin.<id>` or a store tool's app id.
  * @returns The container id.
  */
 export declare function containerIdOf(pinId: string): string;
+/**
+ * Whether a pin names a STORE tool — the entries that have to be loaded.
+ *
+ * @param pinId - The pin id.
+ * @returns True for a store tool.
+ */
+export declare function isStoreToolPin(pinId: string): boolean;
 /**
  * Reads the list out of a prefs bag, tolerating anything that is not one.
  *
@@ -13549,6 +13567,8 @@ export declare function storeToolIds(pins: readonly string[]): string[];
  */
 export declare function applyContainerOrder(orderedContainerIds: readonly string[], pins: readonly string[]): string[];
 type Partition = string;
+/** The shell's own cross-app partition (theme, sidePanelOpen). */
+export declare const SHELL_PARTITION: Partition;
 /**
  * The partition an app's state lives in.
  *
@@ -19583,6 +19603,14 @@ interface UpgradeModalProps {
  * Stripe subscription modification with proration.
  */
 export declare const UpgradeModal: React$1.FC<UpgradeModalProps>;
+/**
+ * The names a scope holds once the server confirmed a save: each name set or
+ * kept shows the mask, and a deleted one is gone.
+ *
+ * @param changes - What the save sent (from envChanges).
+ * @returns The saved names, each mapped to the mask.
+ */
+export declare function savedEnv(changes: Record<string, string | null>): Record<string, string>;
 /**
  * The curated set of value symbols shell exposes to remote apps.
  *
