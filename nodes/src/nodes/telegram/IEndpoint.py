@@ -25,7 +25,7 @@ import asyncio
 import secrets
 import threading
 import uuid
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 from requests.status_codes import codes as status_codes
 from fastapi.responses import JSONResponse
@@ -197,12 +197,27 @@ class IEndpoint(IEndpointBase):
             async with self._http_session.get(url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                 data = await resp.json()
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-            warning(f'Telegram: could not check the bot token (getMe): {e}')
+            warning(f'Telegram: could not check the bot token (getMe): {self._error_text(e)}')
             return
         if not data.get('ok'):
             reason = data.get('description') or f'error {data.get("error_code")}'
             monitorStatus(f'Telegram Bot: bot token rejected ({reason})')
             raise RuntimeError(f'Telegram Bot startup aborted: Telegram rejected the bot token ({reason})')
+
+    def _error_text(self, e: BaseException) -> str:
+        """Describe ``e`` without the bot token: aiohttp's response errors quote the request URL, which holds it."""
+        text = str(e) or type(e).__name__
+        return text.replace(self._bot_token, '<bot token>') if self._bot_token else text
+
+    def _show_poll_problem(self, shown: Optional[str], problem: Optional[str]) -> Optional[str]:
+        """Show a polling failure, or the recovery from one, once per change; returns the problem now shown."""
+        if problem != shown:
+            if problem:
+                warning(f'Telegram: {problem}')
+                monitorStatus(f'Telegram Bot: {problem}')
+            else:
+                monitorStatus('Telegram Bot ready - waiting for messages')
+        return problem
 
     async def _delete_webhook(self):
         """Tell Telegram to stop sending webhook calls.
@@ -241,7 +256,8 @@ class IEndpoint(IEndpointBase):
         Calls the Telegram getUpdates API in a continuous loop using a 30-second
         server-side timeout and a batch size of 100. Advances the offset after
         each processed update so acknowledged messages are not re-delivered.
-        Sleeps 5 seconds on network/API errors before retrying. Exits cleanly on
+        Sleeps 5 seconds on network/API errors before retrying; a new failure is
+        logged as a warning and shown in the status until a poll succeeds. Exits cleanly on
         asyncio.CancelledError (triggered by _shutdown).
 
         Returns:
@@ -253,6 +269,7 @@ class IEndpoint(IEndpointBase):
 
         offset = 0
         poll_count = 0
+        shown = None
         while True:
             try:
                 url = f'https://api.telegram.org/bot{self._bot_token}/getUpdates'
@@ -270,9 +287,12 @@ class IEndpoint(IEndpointBase):
                 updates = data.get('result', []) if ok else []
 
                 if not ok:
-                    debug(f'Telegram: getUpdates error response: {data}')
+                    # 401: token revoked; 409: another poller or a webhook holds the bot
+                    reason = data.get('description') or f'error {data.get("error_code")}'
+                    shown = self._show_poll_problem(shown, f'getUpdates refused ({reason})')
                     await asyncio.sleep(5)
                     continue
+                shown = self._show_poll_problem(shown, None)
 
                 for update in updates:
                     uid = update.get('update_id')
@@ -282,7 +302,7 @@ class IEndpoint(IEndpointBase):
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                debug(f'Telegram polling error: {e}')
+                shown = self._show_poll_problem(shown, f'polling error ({self._error_text(e)})')
                 await asyncio.sleep(5)
 
     # -------------------------------------------------------------------------
