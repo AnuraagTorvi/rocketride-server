@@ -167,3 +167,27 @@ def test_a_server_that_exits_reports_the_end_of_its_stderr_bounded():
         assert len(str(error)) < 10_000
     finally:
         client.stop()
+
+
+_NOT_UTF8_SERVER = r"""
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if 'id' not in msg:
+        continue
+    sys.stdout.buffer.write(b'log caf\xe9\n')
+    sys.stdout.flush()
+    print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'protocolVersion': '2024-11-05'}}), flush=True)
+"""
+
+
+def test_output_that_is_not_utf8_is_reported_as_unreadable_not_as_an_exit():
+    client = McpStdioClient(command=sys.executable, args=['-c', _NOT_UTF8_SERVER], timeout_s=5.0, process=_PROCESS)
+    try:
+        outcome, _ = _run_with_watchdog(client, client.start, limit_s=10.0)
+        assert outcome != 'hung'
+        error = outcome.get('error')
+        assert isinstance(error, RuntimeError) and 'could not be read' in str(error)
+        assert isinstance(error.__cause__, UnicodeDecodeError)
+    finally:
+        client.stop()

@@ -109,6 +109,7 @@ class McpStdioClient:
         self._stdout_lines: 'queue.Queue[Optional[str]]' = queue.Queue(maxsize=_MAX_QUEUED_LINES)
         self._stderr_tail = b''
         self._stderr_reader: Any = None
+        self._stdout_error: Optional[Exception] = None
 
     def start(self) -> None:
         if self._proc is not None:
@@ -270,8 +271,9 @@ class McpStdioClient:
         try:
             for line in stdout:
                 self._queue_line(line)
-        except Exception:
-            pass
+        except Exception as e:
+            # Kept for the error the waiting call raises: the server may still be running
+            self._stdout_error = e
         finally:
             self._queue_line(None)
             _close_quietly(stdout)
@@ -300,6 +302,10 @@ class McpStdioClient:
             if line is None:
                 # Process ended or stdout closed; the EOF stays queued for any later request
                 self._queue_line(None)
+                if self._stdout_error is not None:
+                    raise RuntimeError(
+                        f'MCP server output could not be read (id={req_id}): {self._stdout_error}'
+                    ) from self._stdout_error
                 if self._stderr_reader is not None:
                     self._stderr_reader.join(timeout=1.0)
                 err = self._stderr_tail.decode('utf-8', errors='replace')
